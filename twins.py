@@ -8,7 +8,9 @@ immediates, the offsets, the branch targets and the pool are left out (the
 same template with another type, the same getter in another class). a matched
 function's source then fits its twins with the values put in, and the
 compiler says whether it does: only matches are kept, in src/<program>/generated/twins_NNN.cpp
-(a file's static initializer, which is alone in its file: src/<program>/units/).
+(a file's static initializer, which is alone in its file: src/<program>/generated/units/).
+the same code is not the same function: a twin is written under the placeholder of its own
+address, never under the name of the function it is a twin of.
 
 without --apply it only counts, into build/<version>/twins.txt: the families
 with no member written yet, largest first. writing one of a family gives the
@@ -116,6 +118,94 @@ def substitute(text, mapping, old_module, new_module):
     return "".join(parts)
 
 
+def unit_symbol(symbol):
+    """whether the compiler names the function itself: a file's static initializer. it has no address
+    in its source, keeps the symbol it is found by, and can only be alone in its file."""
+    return symbol.startswith("__sti")
+
+
+def free_name(symbol):
+    """the identifier of a function outside every class and namespace that has a name of its own,
+    as its symbol gives it (plain, or mangled with its arguments), or None. a plain symbol may be a
+    member's all the same (it is looked for as a part of the name): unnamed() sees that."""
+    m = re.match(r"_Z(\d+)", symbol)
+    if m:
+        name, rest = symbol[m.end():][:int(m.group(1))], symbol[m.end():][int(m.group(1)):]
+        return name if re.fullmatch(r"[A-Za-z_]\w*", name) and rest and rest[0] not in "IB" else None
+    return symbol if re.fullmatch(r"[A-Za-z_]\w*", symbol) and not symbol.startswith("_Z") else None
+
+
+def unnamed(lines, name, ours):
+    """the lines with a free function's own name replaced by the placeholder of another place, or
+    None when the name is not that of a free function there (a member, a template)."""
+    text = "\n".join(lines)
+    if re.search(rf"(?:::|\.|->)\s*{name}\b", text) or not re.search(rf"\b{name}\s*\(", lines[-1]):
+        return None
+    return [re.sub(rf"\b{name}\b", ours, l) for l in lines]
+
+
+PLACE = r"(?:sub|f|t)_(?:[A-Za-z]\w*?_)?[0-9A-Fa-f]{8}"      # a name that only says where the thing is
+
+
+def named_class(symbol, start, text):
+    """whether the function is a member of a class or a namespace with a name of its own
+    (app::Scene::f_DllA_00000100): Unk_ and an address stand for what nobody knows."""
+    for scope in re.findall(rf"((?:\w+\s*::\s*)+)(?:sub|f)_(?:\w+_)?{start:08X}\s*\(", text):
+        if any(not p.startswith("Unk_") and not re.fullmatch(PLACE, p) for p in re.split(r"\s*::\s*", scope) if p):
+            return True
+    m = re.match(r"_ZN[rVK]*((?:\d+[A-Za-z_]\w*)+)", symbol)
+    rest, parts = m.group(1) if m else "", []
+    while (n := re.match(r"\d+", rest)) and len(rest) > n.end():
+        parts.append(rest[n.end():][:int(n.group())])
+        rest = rest[n.end() + int(n.group()):]
+    return any(not p.startswith("Unk_") and not re.fullmatch(PLACE, p) for p in parts[:-1])
+
+
+def candidate(parent, done, todo):
+    """the matched function's source with the values of a twin: (module, start, where, symbol, the
+    lines before, the text, whether it must be alone in its file), or None when it cannot be tried.
+
+    a twin has the same code, not the same name: it gets the placeholder of its own address. a
+    parent with a name of its own hands on its source under that placeholder; a member of a named
+    class hands on nothing, its class is not the twin's (copies.py looks for the same class in the
+    other programs, structors.py writes a class's own destructors)."""
+    (d_module, d_start, d_values), (module, start, values) = done, todo
+    symbol = parent["symbol"]
+    alone = unit_symbol(symbol)
+    if len(d_values) != len(values) or (not alone and (d_module == "code.bin") != (module == "code.bin")):
+        return None
+    where = f"0x{start:08X}" if module == "code.bin" else f"{module}:0x{start:08X}"
+    ours = f"sub_{start:08X}" if module == "code.bin" else f"f_{module}_{start:08X}"
+    mapping = {d_start: start}
+    if not alone:
+        for old, new in zip(d_values, values):
+            if mapping.setdefault(old, new) != new:
+                return None
+            mapping.setdefault(~old & 0xFFFFFFFF, ~new & 0xFFFFFFFF)
+    own = None if alone else free_name(symbol)
+    if own and re.fullmatch(PLACE, own):
+        own = None                                          # the placeholder: the values change it
+        named = False
+    else:
+        named = not alone and (own is not None or not re.search(r"[0-9A-Fa-f]{8}", symbol))
+    if named and not own:
+        return None
+    src = source_of(config.ROOT / parent["source"], parent["where"])
+    if not src:
+        return None
+    head, text = src
+    if not named and not alone and named_class(symbol, d_start, text):
+        return None
+    # after the values: the placeholder holds the twin's address already, which may be a value too
+    head, text = [substitute(l, mapping, d_module, module) for l in head], substitute(text, mapping, d_module, module)
+    if named:
+        lines = unnamed(head + [text], own, ours)
+        if lines is None:
+            return None
+        head, text = lines[:-1], lines[-1]
+    return module, start, where, symbol if alone else ours, head, text, alone
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--apply", action="store_true")
@@ -177,37 +267,13 @@ def main():
             for d_module, d_start, _, d_values in done:
                 if len(mine) >= PARENTS:
                     break
-                # a function found by a symbol of the compiler's (a static initializer) has no
-                # addresses in its source: it fits the executable and the modules alike
-                named = not re.search(r"[0-9A-Fa-f]{8}", matched[(d_module, d_start)]["symbol"])
-                if ((d_module == "code.bin") != (module == "code.bin") and not named) or len(d_values) != len(values):
-                    continue
-                mapping, ok = {d_start: start}, True
-                for old, new in zip(d_values, values):
-                    if named:
-                        break
-                    if mapping.setdefault(old, new) != new:
-                        ok = False
-                        break
-                    mapping.setdefault(~old & 0xFFFFFFFF, ~new & 0xFFFFFFFF)
-                if not ok:
-                    continue
                 r = matched[(d_module, d_start)]
                 if r["source"] in sources_seen:
                     continue
-                src = source_of(config.ROOT / r["source"], r["where"])
-                if not src:
-                    continue
-                sources_seen.add(r["source"])
-                head, text = src
-                where = f"0x{start:08X}" if module == "code.bin" else f"{module}:0x{start:08X}"
-                ours = f"sub_{start:08X}" if module == "code.bin" else f"f_{module}_{start:08X}"
-                # a function the compiler names itself (a file's static initializer) keeps the
-                # symbol it is found by, and can only be alone in its file
-                alone = not re.search(r"[0-9A-Fa-f]{8}", r["symbol"])
-                mine.append((module, start, where, r["symbol"] if alone else ours,
-                             [substitute(l, mapping, d_module, module) for l in head],
-                             substitute(text, mapping, d_module, module), alone))
+                made = candidate(r, (d_module, d_start, d_values), (module, start, values))
+                if made:
+                    sources_seen.add(r["source"])
+                    mine.append(made)
     alternatives = {k: v for k, v in alternatives.items() if v}
     print(f"{len(alternatives)} functions with a candidate, "
           f"{sum(len(v) for v in alternatives.values())} candidates", flush=True)
