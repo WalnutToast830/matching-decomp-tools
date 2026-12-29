@@ -118,13 +118,7 @@ def note(log):
         return None
     line = next((l for l in lines if "Error" in l), lines[0]).strip()
 
-    def shorter(m):
-        path = m.group(0)
-        try:
-            return Path(path).resolve().relative_to(config.ROOT.resolve()).as_posix()
-        except (ValueError, OSError):
-            return path.replace("\\", "/").rsplit("/", 1)[-1]
-    return ABSOLUTE.sub(shorter, line)[:300]
+    return ABSOLUTE.sub(lambda m: config.in_project(m[0]), line)[:300]
 
 
 def enabled():

@@ -18,7 +18,9 @@ import csv
 import hashlib
 import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
 from pathlib import Path
 
@@ -135,6 +137,62 @@ def compiler(cc):
         version = cc.split("/")[0].replace(".", "")
         env["ARMCC5INC" if version.startswith("5") else f"ARMCC{version[:2]}INC"] = str(include)
     return ARMCC_SET / cc / "bin" / "armcc.exe", env
+
+
+# armcc.exe is a Windows program. elsewhere it runs through Wine (or what MATCH_WINE names), in a
+# prefix of the project's own (build/wine, unless WINEPREFIX is set), whose drive Z: is /
+NATIVE = os.name == "nt"
+WINE_DRIVE = re.compile(r'\b[Zz]:[\\/]+([^"\n]*?)(?=["\n]|, line \d|$)')
+
+
+def compiler_runner():
+    """what starts armcc.exe here: [] on Windows, [path of wine] elsewhere, None when there is none."""
+    if NATIVE:
+        return []
+    found = shutil.which(os.environ.get("MATCH_WINE") or "wine")
+    return [found] if found else None
+
+
+def compiler_path(path):
+    """a path as armcc.exe is given it."""
+    return str(path) if NATIVE else "Z:" + str(Path(path).absolute()).replace("/", "\\")
+
+
+def in_project(path):
+    """a path relative to the project, as a/b.cpp, or its file name alone when it is outside
+    (an absolute path names someone's machine). a Windows path is known as one on any system."""
+    path = str(path).replace("\\", "/")
+    if NATIVE or not re.match(r"[A-Za-z]:", path):
+        try:
+            return Path(path).resolve().relative_to(ROOT.resolve()).as_posix()
+        except (ValueError, OSError):
+            pass
+    return path.rsplit("/", 1)[-1]
+
+
+def compiler_log(text):
+    """a compiler's messages with this machine's own paths (Z:\\home\\x.cpp -> /home/x.cpp)."""
+    return text if NATIVE else WINE_DRIVE.sub(lambda m: "/" + m[1].replace("\\", "/"), text)
+
+
+def run_compiler(cc, args):
+    """runs a compiler of the set. args: options as text, files and folders as Path.
+    -> (exit code, its messages)."""
+    runner = compiler_runner()
+    if runner is None:
+        raise SystemExit("armcc.exe is a Windows program and needs Wine here: install wine (with 32-bit support), "
+                         "or name it in MATCH_WINE")
+    exe, env = compiler(cc)
+    if runner:
+        for name in [n for n in env if re.fullmatch(r"ARMCC\d+INC", n) and env[n].startswith("/")]:
+            env[name] = compiler_path(env[name])
+        env.setdefault("WINEPREFIX", str(ROOT / "build" / "wine"))
+        env.setdefault("WINEDEBUG", "-all")             # else Wine's own notes are in the compiler's messages
+        env.setdefault("WINEDLLOVERRIDES", "mscoree,mshtml,winemenubuilder.exe=")   # no setup windows, no menu entries
+        Path(env["WINEPREFIX"]).parent.mkdir(parents=True, exist_ok=True)
+    r = subprocess.run([*runner, str(exe), *(compiler_path(a) if isinstance(a, Path) else a for a in args)],
+                       env=env, capture_output=True, text=True, errors="replace")
+    return r.returncode, compiler_log(r.stdout + r.stderr)
 
 
 def compilers():

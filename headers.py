@@ -149,7 +149,6 @@ def check_headers(out_root, paths, emitted, classes, extra=()):
     member written. gives the classes with a member that is not at its offset (or whose
     header does not compile), the classes whose virtual functions' guessed return types an
     override disagrees with, and the error lines left."""
-    exe, env = config.compiler(config.DEFAULT_CC)
     todo = sorted(classes)
     batches = [todo[n:n + 150] for n in range(0, len(todo), 150)] or [[]]
 
@@ -166,9 +165,9 @@ def check_headers(out_root, paths, emitted, classes, extra=()):
                 owner[len(lines)] = c
         src = Path(tmp) / f"batch{k}.cpp"
         src.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        r = subprocess.run([str(exe), "-c", "--cpp", "--gnu", *config.DEFAULT_FLAGS.split(), "-I", str(out_root), str(src),
-                            "-o", str(Path(tmp) / f"batch{k}.o")], env=env, capture_output=True, text=True)
-        return batch, owner, src.name, r.returncode, r.stdout + r.stderr
+        code, log = config.run_compiler(config.DEFAULT_CC, ["-c", "--cpp", "--gnu", *config.DEFAULT_FLAGS.split(), "-I",
+                                                            Path(out_root), src, "-o", Path(tmp) / f"batch{k}.o"])
+        return batch, owner, src.name, code, log
 
     bad, clash, errors = set(), set(), []
     with tempfile.TemporaryDirectory() as tmp:
@@ -854,7 +853,6 @@ def main():
         if probe:
             import tempfile
             import match as matchlib
-            exe, env = config.compiler(config.DEFAULT_CC)
 
             def measure(group):
                 lines = ['#include <stddef.h>'] + [f'#include "{paths[c].as_posix()}"' for c in group]
@@ -864,9 +862,9 @@ def main():
                 with tempfile.TemporaryDirectory() as tmp:
                     src, obj = Path(tmp) / "sizes.cpp", Path(tmp) / "sizes.o"
                     src.write_text("\n".join(lines) + "\n", encoding="utf-8")
-                    r = subprocess.run([str(exe), *config.DEFAULT_FLAGS.split(), *matchlib.CPP_FLAGS.split(),
-                                        f"-I{out_root}", "-c", str(src), "-o", str(obj)], env=env, capture_output=True, text=True)
-                    if r.returncode:
+                    code, _ = config.run_compiler(config.DEFAULT_CC, [*config.DEFAULT_FLAGS.split(), *matchlib.CPP_FLAGS.split(),
+                                                                      "-I", Path(out_root), "-c", src, "-o", obj])
+                    if code:
                         return None
                     o = matchlib.Object(obj)
                     found = {}

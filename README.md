@@ -34,7 +34,7 @@ python -I tools/refresh.py            # check everything again, after new source
 
 **You need:**
 
-- Windows (the tools run `armcc.exe` directly)
+- Windows, or Linux with Wine (32-bit support too): `armcc.exe` then runs through `wine`, or the program `MATCH_WINE` names, in a Wine prefix of its own (`build/wine`, unless `WINEPREFIX` is set)
 - Python 3.10 or newer, with `capstone` 5 (`pip install capstone`)
 - the armcc builds of [decompme/compilers](https://github.com/decompme/compilers), in the project's `toolchain/` folder
 - your own copy of the game, extracted

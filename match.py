@@ -45,7 +45,6 @@ import bisect
 import os
 import re
 import struct
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -744,15 +743,14 @@ def mode_check(image, main, thumb):
 
 
 def compile_source(source, cc, flags, out):
-    exe, env = config.compiler(cc)
+    exe, _ = config.compiler(cc)
     if not exe.exists():
         raise SystemExit(f"compiler {cc} not found at {exe} (see README, Toolchain)")
     source = Path(source)
     lang = C_FLAGS if source.suffix == ".c" else CPP_FLAGS
-    cmd = [str(exe), "-c", *lang.split(), *flags.split(), config.version_define(), "-I", str(config.ROOT / "include"),
-           "-I", str(source.parent), str(source), "-o", str(out)]
-    r = subprocess.run(cmd, env=env, capture_output=True, text=True)
-    return r.returncode == 0 and Path(out).exists(), (r.stdout + r.stderr).strip()
+    code, log = config.run_compiler(cc, ["-c", *lang.split(), *flags.split(), config.version_define(),
+                                         "-I", config.ROOT / "include", "-I", source.parent, source, "-o", Path(out)])
+    return code == 0 and Path(out).exists(), log.strip()
 
 
 def next_start(image, addr):

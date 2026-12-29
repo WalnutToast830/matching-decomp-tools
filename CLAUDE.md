@@ -17,8 +17,8 @@ or the environment is picked up).
 2. **The compiler.** The armcc builds of [decompme/compilers](https://github.com/decompme/compilers):
    unpack `armcc.zip` of its `compilers` release into `toolchain/armcc/`, so that
    `toolchain/armcc/<version>/<build>/bin/armcc.exe` exists for the build `project.toml`'s
-   `[compiler] default` names. Windows only for now: the tools run `armcc.exe` directly and do
-   not call Wine.
+   `[compiler] default` names. On Windows the tools run `armcc.exe` directly, elsewhere through
+   Wine (`config.run_compiler`).
 3. **The game.** The person's own copy, decrypted and extracted, in `orig/<version>/` for every
    version in `[versions]`: `exheader.bin`, `exefs/code.bin`, `romfs/*.cro` (and `static.crs`)
    for a 3DS game. Check the SHA-256 the project gives. Never fetch, ask for or accept the

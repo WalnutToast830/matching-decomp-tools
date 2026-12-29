@@ -609,13 +609,7 @@ def sanitized_problems(text):
 def shown_path(path):
     """a path as a packet may show it: relative to the project, else the file's name only
     (an absolute path names someone's machine)."""
-    if not path:
-        return "-"
-    q = Path(path)
-    try:
-        return q.resolve().relative_to(config.ROOT.resolve()).as_posix()
-    except (ValueError, OSError):
-        return q.name
+    return config.in_project(path) if path else "-"
 
 
 def excerpt(text, where, most=40):
