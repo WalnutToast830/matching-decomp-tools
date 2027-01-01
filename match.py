@@ -30,7 +30,8 @@ and the word is the same only if the program and the address plus the addend are
 the linker's own changes are modelled, as the game shows them (inlined(), probes/linkinline):
 a bl to a function that only returns is a NOP (`mov r0, r0`) in the game, a bl to a function of
 one plain instruction and a return is that instruction, and a tail call (`b`) to the function
-placed right after is a NOP. the callee must still be named; any other call is compared as one.
+placed right after is a NOP. a tail call to Thumb code goes to the veneer right before it
+(thumb_bridge()). the callee must still be named; any other call is compared as one.
 when every call to a function of one instruction was replaced, the linker can leave the function
 itself out, and it has no address to name: a source in src/<program>/inlined/ may then define it
 (dropped()). the same goes for a function that only returns, in a program that holds none.
@@ -397,7 +398,9 @@ def inlined(image, target):
     NOP or moves double registers (d16 to d31, a context switch); a `b` (a tail call) is never
     replaced. so a bl to a function that only returns is a NOP, and one to a function of one
     plain instruction is that instruction, both under the bl's condition (the game has
-    `movmi r0, r0`). a call to another program (an import stub) is a call."""
+    `movmi r0, r0`). a supervisor call (svc) counts as plain: code.bin has nine functions that are
+    one and a return, no bl goes to any of them, and the `b` to them are kept. a call to another
+    program (an import stub) is a call."""
     mode = code_mode(image, target & ~1)
     if mode == "thumb":
         return NOP if image.bytes(target & ~1, 2) == b"\x70\x47" else None
@@ -419,12 +422,28 @@ def single_transfer(word):
             and (word >> 16) & 0xF != 15)
 
 
+def needs_bridge(branch):
+    """whether an ARM branch cannot be linked as blx: a `b`, or a bl under a condition."""
+    condition, op = branch >> 28, (branch >> 24) & 0xF
+    return op == 0xA and condition != 0xF or op == 0xB and condition < 0xE
+
+
+def thumb_bridge(image, target, callee):
+    """whether target is armlink's inline veneer of a Thumb function: `add ip, pc, #1; bx ip` right
+    before it. an ARM `b` cannot change the mode, so a tail call to Thumb code goes there, and a
+    conditional bl too (ARM has no conditional blx). a plain bl is linked as blx and needs none."""
+    return (target + 8 == callee & ~1 and image.word(target) == 0xE28FC001
+            and image.word(target + 4) == 0xE12FFF1C and code_mode(image, callee & ~1) == "thumb")
+
+
 def plain_instruction(first, second):
     """first, when a function of the two words is one plain instruction and a return, so that
     the linker writes it in place of a call; else None."""
     if second not in (BX_LR, MOV_PC_LR) or first >> 28 != 0xE or first in (NOP, BX_LR, MOV_PC_LR):
         return None
     if single_transfer(first):
+        return first
+    if (first >> 24) & 0xF == 0xF:                            # svc, a supervisor call
         return first
     if (first >> 26) & 3 == 3 or (first >> 25) & 7 == 5:      # coprocessor (VFP), branch
         return None
@@ -660,7 +679,9 @@ def compare(image, addr, code, relocs, obj):
                         out.append((off, "diff", f"branch to {name}, the game's goes to the stub of {stub[1][0]}"))
                 else:
                     out.append((off, "open", f"branch to {name}: the game's goes to {target:08X}"))
-            elif branch_target(theirs, addr + off) & ~1 != where[1] & ~1:
+            elif (branch_target(theirs, addr + off) & ~1 != where[1] & ~1
+                  and not (needs_bridge(mine) and where[0] in (None, image.name, image.name[:-4])
+                           and thumb_bridge(image, branch_target(theirs, addr + off), where[1]))):
                 out.append((off, "diff", f"branch to {name} = {where[1]:08X}, the game's goes to {branch_target(theirs, addr + off):08X}"))
         elif kind == R_ARM_ABS32 and image.name != "code.bin":
             # a module's word is filled by the loader: compare with what it would write
@@ -1136,6 +1157,26 @@ def sweep(source, where, sym):
     print("\nbest:", rows[0][5], rows[0][3], rows[0][4])
 
 
+# as tools/progress.py reads the line: where, symbol, options
+SOURCE_LINE = re.compile(r"^[ \t]*(?://|/\*)![ \t]*(\S+)(?:[ \t]+(?!\w+=)(\S+))?((?:[ \t]+\w+=\S+)*)", re.M)
+
+
+def source_flagset(source, where, sym=None):
+    """the set=<name> of the source's `//! <where> <symbol>` line, or None: without it a function of
+    another flag set differs by many words here and matches everywhere else."""
+    def place(text):
+        module, _, addr = text.rpartition(":")
+        try:
+            return module.lower() if module.lower() != "code.bin" else "", int(addr, 16)
+        except ValueError:
+            return None
+    text = Path(source).read_text(encoding="utf-8", errors="replace")
+    for there, name, extra in SOURCE_LINE.findall(text):
+        if place(there) and place(there) == place(where) and sym in (None, name):
+            return dict(o.split("=", 1) for o in extra.split()).get("set")
+    return None
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1160,6 +1201,9 @@ def main():
             if a.cc or a.flags:
                 sys.exit("--set names the compiler and the flags: give it without --cc and --flags")
             a.cc, a.flags = honest.flagset(a.flagset)
+        elif not (a.cc or a.flags) and (named := source_flagset(a.source, a.where, a.sym)):
+            print(f"set={named}, as the source's //! line says")
+            a.cc, a.flags = honest.flagset(named)
         status = check(a.source, a.where, a.sym, a.cc, a.flags, keep=a.keep)[0]
         sys.exit(0 if status == "match" else 1)
     else:

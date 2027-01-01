@@ -25,6 +25,9 @@ class Image:
     def translate(self, addr):
         return addr
 
+    def bytes(self, addr, size):
+        return struct.pack("<I", self.words.get(addr & ~3, 0))[addr & 2:][:size]
+
     def word(self, addr):
         return self.words.get(addr, 0)
 
@@ -61,6 +64,57 @@ class PlainInstructionTests(unittest.TestCase):
                               (0xE59F0004, match.BX_LR),     # reads pc
                               (0xE1A0F001, match.BX_LR)):    # writes pc
             self.assertIsNone(match.plain_instruction(first, second), hex(first))
+
+
+SVC, BRIDGE = 0xEF000023, (0xE28FC001, 0xE12FFF1C)      # add ip, pc, #1; bx ip
+
+
+class LinkedCallTests(unittest.TestCase):
+    """a supervisor call and the veneer to Thumb code, as compare() sees them."""
+    TABLE = {"code.bin": {0x1000: (0x1000, 8, "arm", "-", ""), 0x2000: (0x2000, 8, "arm", "-", ""),
+                          0x3008: (0x3008, 4, "thumb", "-", ""), 0x4008: (0x4008, 4, "arm", "-", "")}}
+
+    def compare(self, mine, theirs, callee, extra=()):
+        words = {0x1000: theirs, 0x2000: SVC, 0x2004: match.BX_LR, 0x3000: BRIDGE[0], 0x3004: BRIDGE[1],
+                 0x4000: BRIDGE[0], 0x4004: BRIDGE[1]}
+        words.update(extra)
+        relocs = {0: (match.BRANCHES[0] if isinstance(match.BRANCHES, (list, tuple)) else min(match.BRANCHES),
+                      dict(name="callee", section=0, value=0, bind=1))}
+        with mock.patch.dict(match._modes, clear=True), mock.patch.object(match.functable, "table", lambda: self.TABLE), \
+                mock.patch.object(match, "symbol_address", lambda name, image: (None, callee)):
+            return [kind for _, kind, _ in match.compare(Image(words), 0x1000, struct.pack("<I", mine), relocs, Unit())]
+
+    def jump(self, op, target):
+        return op << 24 | (target - 0x1008 >> 2) & 0xFFFFFF
+
+    def test_a_supervisor_call_is_put_in_place_of_the_bl(self):
+        self.assertEqual(match.plain_instruction(SVC, match.BX_LR), SVC)
+        self.assertEqual(self.compare(BL, SVC, 0x2000), [])
+        self.assertEqual(self.compare(BL, SVC + 1, 0x2000), ["diff"])      # another call's number
+        self.assertEqual(self.compare(B, SVC, 0x2000), ["diff"])           # a tail call is kept
+
+    def test_a_tail_call_to_thumb_code_goes_to_its_veneer(self):
+        self.assertEqual(self.compare(B, self.jump(0xEA, 0x3000), 0x3008), [])
+        self.assertEqual(self.compare(B, self.jump(0xEA, 0x3000), 0x3009), [])
+
+    def test_a_conditional_call_to_thumb_code_goes_there_too(self):
+        self.assertEqual(self.compare(BL & 0x0FFFFFFF | 0x10000000, self.jump(0x1B, 0x3000), 0x3008), [])
+        self.assertEqual(self.compare(BL & 0x0FFFFFFF | 0x10000000, self.jump(0x0B, 0x3000), 0x3008), ["diff"])
+        self.assertFalse(match.needs_bridge(0xFA000000))     # blx changes the mode by itself
+
+    def test_the_flag_set_is_read_as_progress_reads_it(self):
+        text = "//! \n//! 0x00001000 one set=a\n  /*! code.bin:0x1000 two set=b\n//! M:0x1000 f note set=c\n"
+        with mock.patch.object(match.Path, "read_text", lambda *_, **__: text):
+            self.assertEqual(match.source_flagset("x", "0x1000"), "a")
+            self.assertEqual(match.source_flagset("x", "0x1000", "two"), "b")
+            self.assertIsNone(match.source_flagset("x", "M:0x1000"))
+            self.assertIsNone(match.source_flagset("x", "0x2000"))
+
+    def test_what_is_no_such_veneer(self):
+        self.assertEqual(self.compare(BL, self.jump(0xEB, 0x3000), 0x3008), ["diff"])        # a bl is linked as blx
+        self.assertEqual(self.compare(B, self.jump(0xEA, 0x4000), 0x4008), ["diff"])         # the callee is ARM
+        self.assertEqual(self.compare(B, self.jump(0xEA, 0x3000), 0x300C), ["diff"])         # another function
+        self.assertEqual(self.compare(B, self.jump(0xEA, 0x3000), 0x3008, {0x3004: 0xE12FFF1E}), ["diff"])
 
 
 class DroppedTests(unittest.TestCase):
